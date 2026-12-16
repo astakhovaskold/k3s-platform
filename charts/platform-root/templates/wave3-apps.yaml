@@ -1,0 +1,549 @@
+{{- if .Values.observability.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: grafana-alloy
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: https://grafana.github.io/helm-charts
+    chart: alloy
+    targetRevision: {{ .Values.versions.alloy | quote }}
+    helm:
+      valuesObject:
+        controller:
+          type: daemonset
+          volumes:
+            extra:
+              - name: host-proc
+                hostPath:
+                  path: /proc
+              - name: host-sys
+                hostPath:
+                  path: /sys
+              - name: host-rootfs
+                hostPath:
+                  path: /
+        alloy:
+          extraEnv:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          envFrom:
+            - secretRef:
+                name: grafana-cloud-credentials
+          {{- if .Values.observability.otlp.enabled }}
+          extraPorts:
+            - name: otlp-grpc
+              port: 4317
+              targetPort: 4317
+              protocol: TCP
+              appProtocol: grpc
+            - name: otlp-http
+              port: 4318
+              targetPort: 4318
+              protocol: TCP
+          {{- end }}
+          mounts:
+            extra:
+              - name: host-proc
+                mountPath: /host/proc
+                readOnly: true
+              - name: host-sys
+                mountPath: /host/sys
+                readOnly: true
+              - name: host-rootfs
+                mountPath: /host/rootfs
+                readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          configMap:
+            create: true
+            content: |
+              logging {
+                level  = "warn"
+                format = "logfmt"
+              }
+
+              prometheus.remote_write "grafana_cloud" {
+                external_labels = {
+                  cluster = {{ .Values.observability.clusterName | quote }},
+                }
+
+                endpoint {
+                  url = sys.env("PROMETHEUS_URL")
+
+                  basic_auth {
+                    username = sys.env("PROMETHEUS_USERNAME")
+                    password = sys.env("GRAFANA_CLOUD_API_KEY")
+                  }
+                }
+              }
+
+              prometheus.exporter.unix "node" {
+                procfs_path        = "/host/proc"
+                sysfs_path         = "/host/sys"
+                rootfs_path        = "/host/rootfs"
+                disable_collectors = ["mdadm"]
+              }
+
+              prometheus.scrape "node" {
+                targets         = prometheus.exporter.unix.node.targets
+                scrape_interval = {{ .Values.observability.scrapeInterval | quote }}
+                forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+              }
+
+              discovery.kubernetes "pods" {
+                role = "pod"
+              }
+
+              discovery.kubernetes "services" {
+                role = "service"
+              }
+
+              discovery.relabel "kube_state_metrics" {
+                targets = discovery.kubernetes.services.targets
+
+                rule {
+                  source_labels = ["__meta_kubernetes_service_label_app_kubernetes_io_name"]
+                  regex         = "kube-state-metrics"
+                  action        = "keep"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_service_port_name"]
+                  regex         = "http"
+                  action        = "keep"
+                }
+              }
+
+              prometheus.scrape "kube_state_metrics" {
+                targets         = discovery.relabel.kube_state_metrics.output
+                scrape_interval = {{ .Values.observability.scrapeInterval | quote }}
+                job_name        = "kube-state-metrics"
+                forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+              }
+
+              discovery.relabel "app_metrics" {
+                targets = discovery.kubernetes.pods.targets
+
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+                  regex         = "true"
+                  action        = "keep"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_path"]
+                  regex         = "(.+)"
+                  target_label  = "__metrics_path__"
+                }
+
+                rule {
+                  source_labels = ["__address__", "__meta_kubernetes_pod_annotation_prometheus_io_port"]
+                  regex         = "([^:]+)(?::\\d+)?;(\\d+)"
+                  replacement   = "${1}:${2}"
+                  target_label  = "__address__"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_namespace"]
+                  target_label  = "namespace"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_name"]
+                  target_label  = "pod"
+                }
+              }
+
+              prometheus.scrape "app_metrics" {
+                targets         = discovery.relabel.app_metrics.output
+                scrape_interval = {{ .Values.observability.scrapeInterval | quote }}
+                forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+              }
+
+              discovery.relabel "pod_logs" {
+                targets = discovery.kubernetes.pods.targets
+
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_node_name"]
+                  regex         = sys.env("NODE_NAME")
+                  action        = "keep"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_namespace"]
+                  target_label  = "namespace"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_name"]
+                  target_label  = "pod"
+                }
+
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_container_name"]
+                  target_label  = "container"
+                }
+              }
+
+              loki.source.kubernetes "pods" {
+                targets    = discovery.relabel.pod_logs.output
+                forward_to = [loki.write.grafana_cloud.receiver]
+              }
+
+              loki.write "grafana_cloud" {
+                external_labels = {
+                  cluster = {{ .Values.observability.clusterName | quote }},
+                }
+
+                endpoint {
+                  url = sys.env("LOKI_URL")
+
+                  basic_auth {
+                    username = sys.env("LOKI_USERNAME")
+                    password = sys.env("GRAFANA_CLOUD_API_KEY")
+                  }
+                }
+              }
+              {{- if .Values.observability.otlp.enabled }}
+
+              otelcol.receiver.otlp "apps" {
+                grpc {
+                  endpoint = "0.0.0.0:4317"
+                }
+                http {
+                  endpoint = "0.0.0.0:4318"
+                }
+
+                output {
+                  traces = [otelcol.processor.batch.traces.input]
+                }
+              }
+
+              otelcol.processor.batch "traces" {
+                output {
+                  traces = [otelcol.exporter.otlp.tempo.input]
+                }
+              }
+
+              otelcol.auth.basic "tempo" {
+                username = sys.env("TEMPO_USERNAME")
+                password = sys.env("GRAFANA_CLOUD_API_KEY")
+              }
+
+              otelcol.exporter.otlp "tempo" {
+                client {
+                  endpoint = sys.env("TEMPO_URL")
+                  auth     = otelcol.auth.basic.tempo.handler
+                }
+              }
+              {{- end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+---
+{{- end }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd-ingress
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: {{ .Values.platform.repoURL | quote }}
+    targetRevision: {{ .Values.platform.targetRevision | quote }}
+    path: charts/argocd-ingress
+    helm:
+      valuesObject:
+        domain: {{ .Values.ingress.domain | quote }}
+        clusterIssuer: {{ .Values.ingress.clusterIssuer | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+{{- if .Values.sharedPostgres.enabled }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: shared-postgres
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  sources:
+    - repoURL: {{ .Values.platform.repoURL | quote }}
+      targetRevision: {{ .Values.platform.targetRevision | quote }}
+      path: charts/shared-postgres
+      helm:
+        valueFiles:
+          - {{ printf "$values/%s" .Values.sharedPostgres.valuesPath | quote }}
+        {{- if eq .Values.secrets.provider "sops" }}
+        parameters:
+          - name: secretsMode
+            value: secretRef
+        {{- end }}
+    - repoURL: {{ .Values.server.repoURL | quote }}
+      targetRevision: {{ .Values.server.targetRevision | quote }}
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: databases
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+{{- end }}
+{{- if .Values.localS3.enabled }}
+{{- $defaultS3SecretsMode := ternary "secretRef" "external-secrets" (eq .Values.secrets.provider "sops") }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: local-s3
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  {{- if .Values.localS3.valuesPath }}
+  sources:
+    - repoURL: {{ .Values.platform.repoURL | quote }}
+      targetRevision: {{ .Values.platform.targetRevision | quote }}
+      path: charts/local-s3
+      helm:
+        valueFiles:
+          - {{ printf "$values/%s" .Values.localS3.valuesPath | quote }}
+        {{- if eq .Values.secrets.provider "sops" }}
+        parameters:
+          - name: secretsMode
+            value: secretRef
+        {{- end }}
+    - repoURL: {{ .Values.server.repoURL | quote }}
+      targetRevision: {{ .Values.server.targetRevision | quote }}
+      ref: values
+  {{- else }}
+  source:
+    repoURL: {{ .Values.platform.repoURL | quote }}
+    targetRevision: {{ .Values.platform.targetRevision | quote }}
+    path: charts/local-s3
+    helm:
+      valuesObject:
+        domain: {{ .Values.localS3.domain | quote }}
+        clusterIssuer: {{ .Values.localS3.clusterIssuer | quote }}
+        storage:
+          size: {{ .Values.localS3.storageSize | quote }}
+          storageClass: {{ .Values.localS3.storageClass | quote }}
+        secretStoreName: {{ .Values.localS3.secretStoreName | quote }}
+        secretsMode: {{ default $defaultS3SecretsMode .Values.localS3.secretsMode | quote }}
+  {{- end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: storage
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+{{- end }}
+{{- if .Values.projects.enabled }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: projects
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        revision: {{ .Values.server.targetRevision | quote }}
+        directories:
+          - path: {{ printf "%s/*" .Values.projects.pathPrefix | quote }}
+          - path: {{ printf "%s/_*" .Values.projects.pathPrefix | quote }}
+            exclude: true
+  template:
+    metadata:
+      name: '{{ "{{.path.basename}}" }}'
+    spec:
+      project: projects
+      sources:
+        - repoURL: {{ .Values.platform.repoURL | quote }}
+          targetRevision: {{ .Values.platform.targetRevision | quote }}
+          path: {{ .Values.projects.chartPath | quote }}
+          helm:
+            valueFiles:
+              - '$values/{{ "{{.path.path}}" }}/values.yaml'
+            {{- if eq .Values.secrets.provider "sops" }}
+            parameters:
+              - name: secrets.mode
+                value: secretRef
+            {{- end }}
+        - repoURL: {{ .Values.server.repoURL | quote }}
+          targetRevision: {{ .Values.server.targetRevision | quote }}
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{ "{{.path.basename}}" }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+{{- if eq .Values.secrets.provider "sops" }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: projects-sops
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        revision: {{ .Values.server.targetRevision | quote }}
+        directories:
+          - path: {{ printf "%s/*/secrets" .Values.projects.pathPrefix | quote }}
+          - path: {{ printf "%s/_*/*" .Values.projects.pathPrefix | quote }}
+            exclude: true
+  template:
+    metadata:
+      name: '{{ "{{.path.path | dir | base}}-secrets" }}'
+    spec:
+      project: projects
+      source:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        targetRevision: {{ .Values.server.targetRevision | quote }}
+        path: '{{ "{{.path.path}}" }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{ "{{.path.path | dir | base}}" }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-sops
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        revision: {{ .Values.server.targetRevision | quote }}
+        directories:
+          - path: "sops-platform/*"
+          - path: "sops-platform/_*"
+            exclude: true
+  template:
+    metadata:
+      name: '{{ "platform-sops-{{.path.basename}}" }}'
+    spec:
+      project: platform
+      source:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        targetRevision: {{ .Values.server.targetRevision | quote }}
+        path: '{{ "{{.path.path}}" }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{ "{{.path.basename}}" }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+{{- end }}
+{{- end }}
+{{- if .Values.addons.enabled }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: addons
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        revision: {{ .Values.server.targetRevision | quote }}
+        directories:
+          - path: {{ printf "%s/*" .Values.addons.pathPrefix | quote }}
+          - path: {{ printf "%s/_*" .Values.addons.pathPrefix | quote }}
+            exclude: true
+  template:
+    metadata:
+      name: '{{ "addon-{{.path.basename}}" }}'
+    spec:
+      project: platform
+      source:
+        repoURL: {{ .Values.server.repoURL | quote }}
+        targetRevision: {{ .Values.server.targetRevision | quote }}
+        path: '{{ "{{.path.path}}" }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: {{ .Values.addons.destinationNamespace | quote }}
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+{{- end }}

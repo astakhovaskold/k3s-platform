@@ -1,0 +1,30 @@
+image:
+  repository: dxflrs/garage
+  tag: v2.6.0
+  pullPolicy: IfNotPresent
+
+s3Region: garage
+rootDomain: ".s3.local"
+
+domain: ""
+clusterIssuer: letsencrypt-http
+tlsSecretName: local-s3-tls
+
+storage:
+  size: "10Gi"
+  storageClass: "local-path"
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+secretsMode: external-secrets
+secretStoreName: infisical-platform
+secretName: garage-secrets
+refreshInterval: "1h"
+remoteKeys:
+  rpcSecret: GARAGE_RPC_SECRET
+  adminToken: GARAGE_ADMIN_TOKEN

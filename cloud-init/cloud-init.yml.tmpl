@@ -1,0 +1,218 @@
+#cloud-config
+
+package_update: true
+package_upgrade: true
+ssh_pwauth: false
+
+packages:
+  - python3
+  - sudo
+  - curl
+  - wget
+  - ca-certificates
+  - gnupg
+  - lsb-release
+  - ufw
+  - fail2ban
+  - unattended-upgrades
+  - htop
+  - jq
+  - git
+  - vim
+  - open-iscsi
+
+users:
+  - default
+  - name: ${ADMIN_USER}
+    gecos: Admin User
+    shell: /bin/bash
+    groups:
+      - sudo
+    sudo:
+      - ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+${ADMIN_SSH_PUBLIC_KEYS_BLOCK}
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-hardening.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+      PubkeyAuthentication yes
+
+  - path: /etc/sysctl.d/99-k3s.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      vm.swappiness=10
+      fs.inotify.max_user_watches=524288
+      fs.inotify.max_user_instances=8192
+      # Prevent Ubuntu 24.04 AppArmor profile stacking (cri-containerd.apparmor.d//&unconfined)
+      # from blocking intra-container signals in Postgres/Go pods.
+      kernel.apparmor_restrict_unprivileged_unconfined=0
+
+  - path: /var/lib/rancher/k3s/server/manifests/00-namespaces.yaml
+    permissions: "0644"
+    owner: root:root
+    content: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: argocd
+      ${EXTRA_NAMESPACES}
+
+  - path: /var/lib/rancher/k3s/server/manifests/01-bootstrap-secrets.yaml
+    permissions: "0600"
+    owner: root:root
+    content: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: repo-server-infra
+        namespace: argocd
+        labels:
+          argocd.argoproj.io/secret-type: repository
+      stringData:
+        type: git
+        url: "${SERVER_REPO_URL}"
+        sshPrivateKey: |
+${GIT_SSH_PRIVATE_KEY_INDENTED}
+      ${EXTRA_BOOTSTRAP_SECRETS}
+
+  - path: /var/lib/rancher/k3s/server/manifests/02-argocd-helmchart.yaml
+    permissions: "0644"
+    owner: root:root
+    content: |
+      apiVersion: helm.cattle.io/v1
+      kind: HelmChart
+      metadata:
+        name: argo-cd
+        namespace: kube-system
+      spec:
+        repo: https://argoproj.github.io/argo-helm
+        chart: argo-cd
+        version: "${ARGOCD_CHART_VERSION}"
+        targetNamespace: argocd
+        valuesContent: |-
+          global:
+            domain: "${ARGOCD_DOMAIN}"
+          configs:
+            params:
+              server.insecure: true
+            ${ARGOCD_KSOPS_CM}
+          dex:
+            enabled: false
+          notifications:
+            enabled: false
+          controller:
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 512Mi
+          repoServer:
+            ${ARGOCD_KSOPS_REPOSERVER}
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 384Mi
+          server:
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 256Mi
+          redis:
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                memory: 128Mi
+          applicationSet:
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                memory: 128Mi
+
+  - path: /var/lib/rancher/k3s/server/manifests/03-root-app.yaml
+    permissions: "0644"
+    owner: root:root
+    content: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Application
+      metadata:
+        name: root-app
+        namespace: argocd
+        finalizers:
+          - resources-finalizer.argocd.argoproj.io
+      spec:
+        project: default
+        sources:
+          - repoURL: "${PLATFORM_REPO_URL}"
+            targetRevision: "${PLATFORM_REVISION}"
+            path: charts/platform-root
+            helm:
+              valueFiles:
+                - "$values/values.yaml"
+          - repoURL: "${SERVER_REPO_URL}"
+            targetRevision: "${SERVER_REPO_REVISION}"
+            ref: values
+        destination:
+          server: https://kubernetes.default.svc
+          namespace: argocd
+        syncPolicy:
+          automated:
+            prune: true
+            selfHeal: true
+          syncOptions:
+            - CreateNamespace=true
+
+runcmd:
+  # 1. SSH & sysctl
+  - systemctl restart ssh || systemctl restart sshd
+  - sysctl --system
+
+  # 2. UFW firewall (hardened external access + k3s CNI compatibility)
+  - sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow OpenSSH
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  ${UFW_OPTIONAL_RULES}
+  - ufw allow in on cni0
+  - ufw allow out on cni0
+  - ufw allow in on flannel.1
+  - ufw allow out on flannel.1
+  - ufw allow from 10.42.0.0/16
+  - ufw allow from 10.43.0.0/16
+  - ufw --force enable
+  - systemctl enable --now fail2ban
+
+  # 3. Swap
+  - |
+    if [ ! -f /swapfile ]; then
+      fallocate -l ${SWAP_SIZE} /swapfile
+      chmod 600 /swapfile
+      mkswap /swapfile
+      swapon /swapfile
+      echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    fi
+
+  # 4. Install k3s (auto-deploys /var/lib/rancher/k3s/server/manifests/)
+  - |
+    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" INSTALL_K3S_EXEC="server --kubelet-arg=fail-swap-on=false --write-kubeconfig-mode=640" sh -
+    chgrp ${ADMIN_USER} /etc/rancher/k3s/k3s.yaml || true
+
+final_message: "k3s-platform cloud-init complete. ArgoCD and platform manifests are bootstrapping."

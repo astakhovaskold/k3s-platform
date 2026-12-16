@@ -1,0 +1,17 @@
+secretsMode: external-secrets
+secretStoreName: infisical-platform
+secretName: grafana-cloud-credentials
+refreshInterval: 1h
+
+remoteKeys:
+  PROMETHEUS_URL: PROMETHEUS_URL
+  PROMETHEUS_USERNAME: PROMETHEUS_USERNAME
+  LOKI_URL: LOKI_URL
+  LOKI_USERNAME: LOKI_USERNAME
+  GRAFANA_CLOUD_API_KEY: GRAFANA_CLOUD_API_KEY
+
+otlp:
+  enabled: false
+  remoteKeys:
+    TEMPO_URL: TEMPO_URL
+    TEMPO_USERNAME: TEMPO_USERNAME

@@ -1,0 +1,59 @@
+projectName: storefront
+
+services:
+  cms:
+    replicas: 1
+    strategy: Recreate
+    image:
+      repository: ghcr.io/example/cms
+      tag: v1.0.0
+    podSecurityContext:
+      fsGroup: 1000
+    ports:
+      - name: http
+        containerPort: 1337
+    envFromSecrets:
+      - cms-sops-secrets
+    envFromKeys:
+      DATABASE_URL:
+        secretName: storefront-db-app
+        key: uri
+    persistence:
+      enabled: true
+      size: 10Gi
+      mountPath: /opt/app/data
+    ingress:
+      enabled: true
+      hosts:
+        - host: cms.client.example
+
+  web:
+    replicas: 2
+    image:
+      repository: ghcr.io/example/web
+      tag: v1.0.0
+    ports:
+      - name: http
+        containerPort: 3000
+    env:
+      NEXT_PUBLIC_API_URL: https://cms.client.example
+    canary:
+      enabled: true
+      replicas: 1
+      weight: 10
+      image:
+        tag: v1.1.0-rc1
+      headerMatch:
+        name: X-Canary
+        value: always
+    ingress:
+      enabled: true
+      hosts:
+        - host: client.example
+
+postgres:
+  enabled: true
+  storage:
+    size: 15Gi
+  database: storefront
+  owner: storefront

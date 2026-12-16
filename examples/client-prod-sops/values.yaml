@@ -1,0 +1,37 @@
+platform:
+  repoURL: "https://github.com/astakhovaskold/k3s-platform.git"
+  targetRevision: "v1.0.0"
+
+server:
+  repoURL: "git@github.com:example/client-prod-infra.git"
+  targetRevision: "main"
+
+ingress:
+  domain: "cd.client.example"
+  acmeEmail: "devops@client.example"
+  clusterIssuer: "letsencrypt-http"
+  cloudflareEnabled: false
+
+secrets:
+  provider: "sops"
+
+observability:
+  enabled: true
+  clusterName: "client-prod"
+  scrapeInterval: "30s"
+  otlp:
+    enabled: true
+
+sharedPostgres:
+  enabled: false
+
+localS3:
+  enabled: true
+  domain: "s3.client.example"
+  storageSize: "20Gi"
+
+projects:
+  enabled: true
+
+addons:
+  enabled: false

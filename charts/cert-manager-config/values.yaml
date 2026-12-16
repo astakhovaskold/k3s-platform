@@ -1,0 +1,12 @@
+secretStoreName: infisical-platform
+refreshInterval: 1h
+
+acme:
+  email: "admin@example.com"
+  server: "https://acme-v02.api.letsencrypt.org/directory"
+
+cloudflare:
+  enabled: false
+  secretsMode: external-secrets
+  secretName: cloudflare-api-token
+  remoteKey: CLOUDFLARE_API_TOKEN

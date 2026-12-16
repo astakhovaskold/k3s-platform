@@ -1,0 +1,29 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesCRD:
+        allowCrossNamespace: true
+    ports:
+      postgres:
+        port: 5432
+        exposedPort: 5432
+        protocol: TCP
+        expose:
+          default: true
+      web:
+        forwardedHeaders:
+          trustedIPs:
+            {{- range .Values.trustedIPs }}
+            - {{ . | quote }}
+            {{- end }}
+      websecure:
+        forwardedHeaders:
+          trustedIPs:
+            {{- range .Values.trustedIPs }}
+            - {{ . | quote }}
+            {{- end }}

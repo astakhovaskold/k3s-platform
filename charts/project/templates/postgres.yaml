@@ -1,0 +1,124 @@
+{{- if .Values.postgres.enabled }}
+{{- $pgName := include "project.postgresName" . }}
+{{- $projectName := include "project.name" . }}
+{{- $s3SecretName := default "cnpg-s3-credentials" .Values.postgres.backup.secretName }}
+{{- $esoActive := eq (include "project.secretsMode" .) "external-secrets" }}
+{{- if and $esoActive (or .Values.postgres.backup.enabled .Values.postgres.recovery.enabled) .Values.postgres.backup.externalSecret.enabled }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $s3SecretName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "project.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ .Values.infisical.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ default "infisical-platform" .Values.postgres.backup.externalSecret.secretStoreRef }}
+  target:
+    name: {{ $s3SecretName }}
+    creationPolicy: Owner
+  data:
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: {{ .Values.postgres.backup.externalSecret.accessKeyIdKey | quote }}
+    - secretKey: SECRET_ACCESS_KEY
+      remoteRef:
+        key: {{ .Values.postgres.backup.externalSecret.secretAccessKeyKey | quote }}
+---
+{{- end }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $pgName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "project.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.postgres.instances | default 1 }}
+  imageName: {{ .Values.postgres.imageName | quote }}
+  storage:
+    size: {{ .Values.postgres.storage.size | quote }}
+    storageClass: {{ .Values.postgres.storage.storageClass | quote }}
+  {{- with .Values.postgres.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  bootstrap:
+    {{- if .Values.postgres.recovery.enabled }}
+    {{- $recoverySource := default (printf "%s-origin" $pgName) .Values.postgres.recovery.sourceClusterName }}
+    recovery:
+      source: {{ $recoverySource | quote }}
+      database: {{ .Values.postgres.database | quote }}
+      owner: {{ .Values.postgres.owner | quote }}
+    {{- else }}
+    initdb:
+      database: {{ .Values.postgres.database | quote }}
+      owner: {{ .Values.postgres.owner | quote }}
+    {{- end }}
+  {{- if .Values.postgres.backup.enabled }}
+  {{- if not .Values.postgres.backup.bucket }}
+  {{- fail "postgres.backup.enabled=true requires postgres.backup.bucket" }}
+  {{- end }}
+  backup:
+    retentionPolicy: {{ .Values.postgres.backup.retentionPolicy | quote }}
+    barmanObjectStore:
+      destinationPath: {{ printf "s3://%s/%s/" .Values.postgres.backup.bucket $projectName | quote }}
+      {{- if .Values.postgres.backup.serverName }}
+      serverName: {{ .Values.postgres.backup.serverName | quote }}
+      {{- end }}
+      {{- if .Values.postgres.backup.endpointURL }}
+      endpointURL: {{ .Values.postgres.backup.endpointURL | quote }}
+      {{- end }}
+      s3Credentials:
+        accessKeyId:
+          name: {{ $s3SecretName }}
+          key: ACCESS_KEY_ID
+        secretAccessKey:
+          name: {{ $s3SecretName }}
+          key: SECRET_ACCESS_KEY
+      wal:
+        compression: gzip
+  {{- end }}
+  {{- if .Values.postgres.recovery.enabled }}
+  {{- $recoverySource := default (printf "%s-origin" $pgName) .Values.postgres.recovery.sourceClusterName }}
+  {{- $recoveryBucket := default .Values.postgres.backup.bucket .Values.postgres.recovery.bucket }}
+  {{- $recoveryServer := default $projectName .Values.postgres.recovery.serverName }}
+  {{- $sourceBarmanServer := default $pgName .Values.postgres.recovery.sourceBarmanServerName }}
+  {{- $recoveryEndpoint := default .Values.postgres.backup.endpointURL .Values.postgres.recovery.endpointURL }}
+  {{- if not $recoveryBucket }}
+  {{- fail "postgres.recovery.enabled=true requires postgres.recovery.bucket or postgres.backup.bucket" }}
+  {{- end }}
+  externalClusters:
+    - name: {{ $recoverySource | quote }}
+      barmanObjectStore:
+        destinationPath: {{ printf "s3://%s/%s/" $recoveryBucket $recoveryServer | quote }}
+        serverName: {{ $sourceBarmanServer | quote }}
+        {{- if $recoveryEndpoint }}
+        endpointURL: {{ $recoveryEndpoint | quote }}
+        {{- end }}
+        s3Credentials:
+          accessKeyId:
+            name: {{ $s3SecretName }}
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: {{ $s3SecretName }}
+            key: SECRET_ACCESS_KEY
+  {{- end }}
+{{- if .Values.postgres.backup.enabled }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $pgName }}-daily
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "project.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.postgres.backup.schedule | quote }}
+  backupOwnerReference: self
+  cluster:
+    name: {{ $pgName }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,66 @@
+projectName: ""
+
+secrets:
+  # external-secrets | secretRef | none
+  mode: ""
+
+infisical:
+  enabled: true
+  storeName: ""
+  hostAPI: "https://app.infisical.com"
+  projectSlug: ""
+  environmentSlug: "prod"
+  secretsPath: "/"
+  recursive: false
+  refreshInterval: "1h"
+  credentialsSecretName: "infisical-credentials"
+  credentialsSecretNamespace: "external-secrets"
+
+imagePullSecret:
+  enabled: false
+  name: "ghcr-pull-secret"
+  registry: "ghcr.io"
+  secretStoreRef: ""
+  usernameKey: "GHCR_USERNAME"
+  tokenKey: "GHCR_TOKEN"
+
+services: {}
+
+postgres:
+  enabled: false
+  name: ""
+  instances: 1
+  imageName: "ghcr.io/cloudnative-pg/postgresql:17.4"
+  storage:
+    size: "10Gi"
+    storageClass: "local-path"
+  database: "app"
+  owner: "app"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  backup:
+    enabled: false
+    bucket: ""
+    endpointURL: ""
+    serverName: ""
+    schedule: "0 0 3 * * *"
+    retentionPolicy: "30d"
+    secretName: "cnpg-s3-credentials"
+    externalSecret:
+      enabled: true
+      secretStoreRef: "infisical-platform"
+      accessKeyIdKey: "S3_BACKUP_ACCESS_KEY_ID"
+      secretAccessKeyKey: "S3_BACKUP_SECRET_ACCESS_KEY"
+  recovery:
+    enabled: false
+    sourceClusterName: ""
+    bucket: ""
+    endpointURL: ""
+    serverName: ""
+    sourceBarmanServerName: ""
+
+extraObjects: []

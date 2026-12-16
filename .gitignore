@@ -1,0 +1,9 @@
+.DS_Store
+.idea/
+.build/
+.superpowers/
+.env.bootstrap
+*.agekey
+*.key
+*.pem
+*.log

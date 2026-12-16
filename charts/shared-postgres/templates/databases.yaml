@@ -1,0 +1,22 @@
+{{- range $k8sName, $db := .Values.databases }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ $k8sName }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  name: {{ $db.pgName | quote }}
+  owner: {{ $db.role | quote }}
+  ensure: present
+  databaseReclaimPolicy: retain
+  cluster:
+    name: {{ $.Values.clusterName | quote }}
+  {{- if $db.extensions }}
+  extensions:
+    {{- range $ext := $db.extensions }}
+    - name: {{ $ext | quote }}
+      ensure: present
+    {{- end }}
+  {{- end }}
+{{- end }}

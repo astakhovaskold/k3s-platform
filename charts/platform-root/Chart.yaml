@@ -1,0 +1,6 @@
+apiVersion: v2
+name: platform-root
+description: Modular ArgoCD App-of-Apps root chart for personal and client production k3s servers
+type: application
+version: 0.2.0
+appVersion: "1.0.0"

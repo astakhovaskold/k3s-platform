@@ -1,0 +1,18 @@
+storeName: infisical-platform
+# infisical | yandex-lockbox
+provider: infisical
+
+infisical:
+  hostAPI: "https://app.infisical.com"
+  projectSlug: "platform-infra"
+  environmentSlug: "prod"
+  secretsPath: "/"
+  recursive: false
+  expandSecretReferences: true
+  credentialsSecretName: "infisical-credentials"
+  credentialsSecretNamespace: "external-secrets"
+
+yandexLockbox:
+  authorizedKeySecretName: "yandex-lockbox-credentials"
+  authorizedKeySecretNamespace: "external-secrets"
+  authorizedKeyKey: "authorized-key"

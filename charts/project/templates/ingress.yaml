@@ -1,0 +1,211 @@
+{{- range $name, $svc := .Values.services }}
+{{- $svcEnabled := ternary $svc.enabled true (hasKey $svc "enabled") }}
+{{- if and $svcEnabled $svc.ingress $svc.ingress.enabled }}
+{{- if not $svc.ports }}
+{{- fail (printf "services.%s.ingress.enabled=true requires at least one entry in ports" $name) }}
+{{- end }}
+{{- if not $svc.ingress.hosts }}
+{{- fail (printf "services.%s.ingress.enabled=true requires at least one entry in ingress.hosts" $name) }}
+{{- end }}
+{{- $firstPort := index $svc.ports 0 }}
+{{- $defaultServicePort := default $firstPort.containerPort $firstPort.servicePort }}
+{{- $tlsSecretName := default (printf "%s-%s-tls" (include "project.name" $) $name) $svc.ingress.tlsSecretName }}
+{{- $clusterIssuer := default "letsencrypt-http" $svc.ingress.clusterIssuer }}
+{{- $middlewares := ternary $svc.ingress.middlewares "kube-system-security-headers@kubernetescrd" (hasKey $svc.ingress "middlewares") }}
+{{- $hasCanary := and $svc.canary $svc.canary.enabled }}
+{{- if $hasCanary }}
+{{- $canaryWeight := 10 }}
+{{- if hasKey $svc.canary "weight" }}
+{{- $canaryWeight = int $svc.canary.weight }}
+{{- end }}
+{{- if or (lt $canaryWeight 0) (gt $canaryWeight 100) }}
+{{- fail (printf "services.%s.canary.weight must be between 0 and 100" $name) }}
+{{- end }}
+{{- $stableWeight := sub 100 $canaryWeight }}
+{{- $routePorts := list (int $defaultServicePort) }}
+{{- range $svc.ingress.hosts }}
+  {{- if .paths }}
+    {{- range .paths }}
+      {{- $p := int (default $defaultServicePort .port) }}
+      {{- if not (has $p $routePorts) }}
+        {{- $routePorts = append $routePorts $p }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- $parsedMiddlewares := list }}
+{{- if $middlewares }}
+  {{- range (splitList "," $middlewares) }}
+    {{- $raw := trim . | trimSuffix "@kubernetescrd" }}
+    {{- if $raw }}
+      {{- if hasPrefix "kube-system-" $raw }}
+        {{- $parsedMiddlewares = append $parsedMiddlewares (dict "namespace" "kube-system" "name" (trimPrefix "kube-system-" $raw)) }}
+      {{- else if hasPrefix (printf "%s-" $.Release.Namespace) $raw }}
+        {{- $parsedMiddlewares = append $parsedMiddlewares (dict "namespace" $.Release.Namespace "name" (trimPrefix (printf "%s-" $.Release.Namespace) $raw)) }}
+      {{- else if contains "-" $raw }}
+        {{- $parts := splitn "-" 2 $raw }}
+        {{- $parsedMiddlewares = append $parsedMiddlewares (dict "namespace" $parts._0 "name" $parts._1) }}
+      {{- else }}
+        {{- $parsedMiddlewares = append $parsedMiddlewares (dict "namespace" $.Release.Namespace "name" $raw) }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $tlsSecretName }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "project.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name | quote }}
+spec:
+  secretName: {{ $tlsSecretName | quote }}
+  issuerRef:
+    name: {{ $clusterIssuer | quote }}
+    kind: ClusterIssuer
+  dnsNames:
+    {{- range $svc.ingress.hosts }}
+    - {{ .host | quote }}
+    {{- end }}
+{{- range $rp := $routePorts }}
+{{- $tsName := ternary (printf "%s-weighted" $name) (printf "%s-weighted-%d" $name (int $rp)) (eq (int $rp) (int $defaultServicePort)) }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  name: {{ $tsName }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "project.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name | quote }}
+spec:
+  weighted:
+    services:
+      - name: {{ $name }}
+        port: {{ $rp }}
+        weight: {{ $stableWeight }}
+      - name: {{ $name }}-canary
+        port: {{ $rp }}
+        weight: {{ $canaryWeight }}
+{{- end }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "project.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name | quote }}
+  {{- with $svc.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  entryPoints:
+    - websecure
+  tls:
+    secretName: {{ $tlsSecretName | quote }}
+  routes:
+    {{- range $svc.ingress.hosts }}
+    {{- $hostExpr := printf "Host(`%s`)" .host }}
+    {{- $hostPaths := .paths | default (list (dict "path" "/" "pathType" "Prefix" "port" $defaultServicePort)) }}
+    {{- range $hostPaths }}
+    {{- $pathStr := default "/" .path }}
+    {{- $pathType := default "Prefix" .pathType }}
+    {{- $pathPort := int (default $defaultServicePort .port) }}
+    {{- $pathMatch := ternary (printf "Path(`%s`)" $pathStr) (printf "PathPrefix(`%s`)" $pathStr) (eq $pathType "Exact") }}
+    {{- $baseMatch := ternary $hostExpr (printf "%s && %s" $hostExpr $pathMatch) (and (eq $pathStr "/") (ne $pathType "Exact")) }}
+    {{- $tsName := ternary (printf "%s-weighted" $name) (printf "%s-weighted-%d" $name $pathPort) (eq $pathPort (int $defaultServicePort)) }}
+    {{- if and $svc.canary.headerMatch $svc.canary.headerMatch.name $svc.canary.headerMatch.value }}
+    - match: {{ printf "%s && Headers(`%s`, `%s`)" $baseMatch $svc.canary.headerMatch.name $svc.canary.headerMatch.value | quote }}
+      kind: Rule
+      priority: 110
+      {{- with $parsedMiddlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      services:
+        - name: {{ $name }}-canary
+          port: {{ $pathPort }}
+    {{- end }}
+    {{- if and $svc.canary.cookieMatch $svc.canary.cookieMatch.name $svc.canary.cookieMatch.value }}
+    - match: {{ printf "%s && HeadersRegexp(`Cookie`, `(^|; )%s=%s(;|$)`)" $baseMatch $svc.canary.cookieMatch.name $svc.canary.cookieMatch.value | quote }}
+      kind: Rule
+      priority: 105
+      {{- with $parsedMiddlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      services:
+        - name: {{ $name }}-canary
+          port: {{ $pathPort }}
+    {{- end }}
+    - match: {{ $baseMatch | quote }}
+      kind: Rule
+      {{- with $parsedMiddlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      services:
+        - name: {{ $tsName }}
+          kind: TraefikService
+    {{- end }}
+    {{- end }}
+{{- else }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "project.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name | quote }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ $clusterIssuer | quote }}
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    {{- if $middlewares }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ $middlewares | quote }}
+    {{- end }}
+    {{- with $svc.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        {{- range $svc.ingress.hosts }}
+        - {{ .host | quote }}
+        {{- end }}
+      secretName: {{ $tlsSecretName | quote }}
+  rules:
+    {{- range $svc.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- if .paths }}
+          {{- range .paths }}
+          - path: {{ default "/" .path | quote }}
+            pathType: {{ default "Prefix" .pathType }}
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  number: {{ default $defaultServicePort .port }}
+          {{- end }}
+          {{- else }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  number: {{ $defaultServicePort }}
+          {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

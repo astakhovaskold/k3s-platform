@@ -1,0 +1,21 @@
+{{- range $name, $svc := .Values.services }}
+{{- $svcEnabled := ternary $svc.enabled true (hasKey $svc "enabled") }}
+{{- if and $svcEnabled $svc.persistence $svc.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-data
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "project.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name | quote }}
+spec:
+  accessModes:
+    - {{ default "ReadWriteOnce" $svc.persistence.accessMode }}
+  storageClassName: {{ default "local-path" $svc.persistence.storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ default "5Gi" $svc.persistence.size | quote }}
+{{- end }}
+{{- end }}

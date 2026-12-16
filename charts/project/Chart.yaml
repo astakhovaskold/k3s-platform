@@ -1,0 +1,6 @@
+apiVersion: v2
+name: project
+description: Reusable application stack chart (services, Ingress/Canary, ESO/SOPS secrets, PVC, optional CNPG Postgres)
+type: application
+version: 0.2.0
+appVersion: "1.0.0"

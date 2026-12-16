@@ -1,0 +1,36 @@
+platform:
+  repoURL: "https://github.com/astakhovaskold/k3s-platform.git"
+  targetRevision: "v1.0.0"
+
+server:
+  repoURL: "git@github.com:example/personal-vds-infra.git"
+  targetRevision: "main"
+
+ingress:
+  domain: "cd.example.org"
+  acmeEmail: "ops@example.org"
+  clusterIssuer: "letsencrypt-http"
+  cloudflareEnabled: false
+
+secrets:
+  provider: "infisical"
+  infisical:
+    hostAPI: "https://app.infisical.com"
+    projectSlug: "personal-platform"
+    environmentSlug: "prod"
+
+observability:
+  enabled: false
+
+sharedPostgres:
+  enabled: true
+  valuesPath: "shared-postgres/values.yaml"
+
+localS3:
+  enabled: false
+
+projects:
+  enabled: true
+
+addons:
+  enabled: true

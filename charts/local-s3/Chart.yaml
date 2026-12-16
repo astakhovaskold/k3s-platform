@@ -1,0 +1,6 @@
+apiVersion: v2
+name: local-s3
+description: Lightweight single-node Garage S3-compatible object storage chart
+type: application
+version: 0.1.0
+appVersion: "v2.6.0"

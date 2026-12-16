@@ -1,0 +1,62 @@
+platform:
+  repoURL: "https://github.com/astakhovaskold/k3s-platform.git"
+  targetRevision: "v1.0.0"
+
+server:
+  repoURL: "https://github.com/example/server-infra.git"
+  targetRevision: "main"
+
+ingress:
+  domain: "cd.example.com"
+  acmeEmail: "admin@example.com"
+  clusterIssuer: "letsencrypt-http"
+  cloudflareEnabled: false
+
+versions:
+  externalSecrets: "2.15.0"
+  certManager: "v1.21.3"
+  cnpg: "0.30.0"
+  alloy: "1.17.0"
+  kubeStateMetrics: "9.2.0"
+
+secrets:
+  # infisical | yandex-lockbox | sops
+  provider: "infisical"
+  infisical:
+    hostAPI: "https://app.infisical.com"
+    projectSlug: "platform"
+    environmentSlug: "prod"
+  yandexLockbox:
+    authorizedKeySecretName: "yandex-lockbox-credentials"
+    authorizedKeySecretNamespace: "external-secrets"
+
+observability:
+  enabled: true
+  clusterName: "k3s-mono"
+  scrapeInterval: "30s"
+  otlp:
+    enabled: false
+
+sharedPostgres:
+  enabled: false
+  valuesPath: "shared-postgres/values.yaml"
+
+localS3:
+  enabled: false
+  domain: ""
+  clusterIssuer: "letsencrypt-http"
+  storageSize: "10Gi"
+  storageClass: "local-path"
+  secretStoreName: "infisical-platform"
+  secretsMode: ""
+  valuesPath: ""
+
+projects:
+  enabled: true
+  pathPrefix: "projects"
+  chartPath: "charts/project"
+
+addons:
+  enabled: true
+  pathPrefix: "addons"
+  destinationNamespace: "argocd"

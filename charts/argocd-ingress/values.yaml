@@ -1,0 +1,6 @@
+domain: cd.example.com
+clusterIssuer: letsencrypt-http
+tlsSecretName: argocd-server-tls
+serviceName: argo-cd-argocd-server
+servicePort: 80
+middlewares: "kube-system-security-headers@kubernetescrd,kube-system-rate-limit@kubernetescrd"

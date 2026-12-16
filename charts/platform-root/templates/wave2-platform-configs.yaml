@@ -1,0 +1,64 @@
+{{- $secretsMode := ternary "secretRef" "external-secrets" (eq .Values.secrets.provider "sops") -}}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: {{ .Values.platform.repoURL | quote }}
+    targetRevision: {{ .Values.platform.targetRevision | quote }}
+    path: charts/cert-manager-config
+    helm:
+      valuesObject:
+        acme:
+          email: {{ .Values.ingress.acmeEmail | quote }}
+        cloudflare:
+          enabled: {{ .Values.ingress.cloudflareEnabled }}
+          secretsMode: {{ $secretsMode | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+{{- if .Values.observability.enabled }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: alloy-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: {{ .Values.platform.repoURL | quote }}
+    targetRevision: {{ .Values.platform.targetRevision | quote }}
+    path: charts/alloy-config
+    helm:
+      valuesObject:
+        secretsMode: {{ $secretsMode | quote }}
+        otlp:
+          enabled: {{ .Values.observability.otlp.enabled }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+{{- end }}
