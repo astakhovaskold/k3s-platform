@@ -31,6 +31,13 @@ secrets:
 observability:
   enabled: true                     # Set false on personal servers to save ~300-400 MB RAM
   clusterName: "prod-vds"
+  nodeMetricsMode: "full"           # full | basic (basic exports only VDS CPU/load/RAM/disk/net)
+  kubeStateMetrics:
+    enabled: true
+  appMetrics:
+    enabled: true
+  logs:
+    enabled: true
   otlp:
     enabled: false                  # Enables Alloy OTLP gRPC (4317) + HTTP (4318) trace receiver
 

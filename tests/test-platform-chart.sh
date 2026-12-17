@@ -190,7 +190,7 @@ EOF
   echo "=== Docs & Examples Verification ==="
   assert_ok "LICENSE and docs files exist" \
     bash -c "test -f LICENSE && test -f docs/server-bootstrap.md && test -f docs/charts-reference.md"
-  assert_ok "examples/personal-server and examples/client-prod-sops lint and validate with kubeconform" \
+    assert_ok "examples/personal-server and examples/client-prod-sops lint and validate with kubeconform" \
     bash -c "
       helm lint '$ROOT' -f examples/personal-server/values.yaml >/dev/null &&
       helm template personal '$ROOT' -f examples/personal-server/values.yaml | kubeconform -strict -ignore-missing-schemas >/dev/null &&
@@ -198,6 +198,43 @@ EOF
       helm template client '$ROOT' -f examples/client-prod-sops/values.yaml | kubeconform -strict -ignore-missing-schemas >/dev/null &&
       helm lint charts/project -f examples/client-prod-sops/projects/storefront/values.yaml --set secrets.mode=secretRef >/dev/null &&
       helm template storefront charts/project -n storefront -f examples/client-prod-sops/projects/storefront/values.yaml --set secrets.mode=secretRef | kubeconform -strict -ignore-missing-schemas >/dev/null
+    "
+
+  VALS_BASIC_OBS="$TMP_DIR/basic-obs.yaml"
+  cat > "$VALS_BASIC_OBS" <<'EOF'
+platform:
+  repoURL: https://github.com/astakhovaskold/k3s-platform.git
+  targetRevision: v1.0.2
+server:
+  repoURL: git@github.com:example/my-vds.git
+  targetRevision: main
+ingress:
+  domain: cd.example.org
+  acmeEmail: ops@example.org
+observability:
+  enabled: true
+  clusterName: basic-vds
+  scrapeInterval: "60s"
+  nodeMetricsMode: basic
+  kubeStateMetrics:
+    enabled: false
+  appMetrics:
+    enabled: false
+  logs:
+    enabled: false
+EOF
+  RENDER_BASIC_OBS="$TMP_DIR/render-basic-obs.yaml"
+  assert_ok "platform-root lints with basic VDS-only observability mode" helm lint "$ROOT" -f "$VALS_BASIC_OBS"
+  helm template basic "$ROOT" -n argocd -f "$VALS_BASIC_OBS" > "$RENDER_BASIC_OBS"
+  assert_ok "basic VDS-only observability uses prometheus.relabel.node_basic and omits KSM, app_metrics, and loki" \
+    bash -c "
+      kubeconform -strict -ignore-missing-schemas '$RENDER_BASIC_OBS' >/dev/null &&
+      grep -Fq 'name: grafana-alloy' '$RENDER_BASIC_OBS' &&
+      grep -Fq 'prometheus.relabel \"node_basic\"' '$RENDER_BASIC_OBS' &&
+      grep -Fq 'device_exclude' '$RENDER_BASIC_OBS' &&
+      ! grep -Fq 'name: kube-state-metrics' '$RENDER_BASIC_OBS' &&
+      ! grep -Fq 'prometheus.scrape \"app_metrics\"' '$RENDER_BASIC_OBS' &&
+      ! grep -Fq 'loki.source.kubernetes' '$RENDER_BASIC_OBS'
     "
 fi
 

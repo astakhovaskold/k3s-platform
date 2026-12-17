@@ -34,6 +34,13 @@ observability:
   enabled: true
   clusterName: "k3s-mono"
   scrapeInterval: "30s"
+  nodeMetricsMode: "full"
+  kubeStateMetrics:
+    enabled: true
+  appMetrics:
+    enabled: true
+  logs:
+    enabled: true
   otlp:
     enabled: false
 

@@ -127,7 +127,7 @@ spec:
     automated:
       prune: true
       selfHeal: true
-{{- if .Values.observability.enabled }}
+{{- if and .Values.observability.enabled .Values.observability.kubeStateMetrics.enabled }}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
