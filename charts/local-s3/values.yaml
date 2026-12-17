@@ -5,10 +5,13 @@ image:
 
 s3Region: garage
 rootDomain: ".s3.local"
+webRootDomain: ".s3-web.local"
 
 domain: ""
+webDomains: []
 clusterIssuer: letsencrypt-http
 tlsSecretName: local-s3-tls
+webTlsSecretName: local-s3-web-tls
 
 storage:
   size: "10Gi"

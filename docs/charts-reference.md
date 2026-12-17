@@ -40,7 +40,8 @@ sharedPostgres:
 
 localS3:
   enabled: false                    # Deploys lightweight single-node Garage S3
-  domain: ""                        # Optional external TLS S3 endpoint
+  domain: ""                        # Optional external TLS S3 API endpoint (:3900)
+  webDomains: []                    # Optional public static/media domains routed to Garage [s3_web] (:3902)
 
 projects:
   enabled: true
@@ -136,7 +137,7 @@ See `postgres.*` in [charts/project/values.yaml](../charts/project/values.yaml).
 
 ## 3. `charts/local-s3` (Garage)
 
-Lightweight single-node S3 object storage (`dxflrs/garage:v2.6.0`, SQLite metadata, `replication_factor = 1`, ports `3900` S3 API / `3903` Admin API).
+Lightweight single-node S3 object storage (`dxflrs/garage:v2.6.0`, SQLite metadata, `replication_factor = 1`, ports `3900` S3 API / `3902` S3 Web / `3903` Admin API).
 
 ### Secrets Expected (`storage/garage-secrets`)
 - In `infisical` / ESO mode: create `GARAGE_RPC_SECRET` (`openssl rand -hex 32`) and `GARAGE_ADMIN_TOKEN` (`openssl rand -base64 32`) in your platform secrets store.
@@ -154,6 +155,10 @@ kubectl -n storage exec local-s3-0 -- /garage layout apply --version 1
 kubectl -n storage exec local-s3-0 -- /garage bucket create app-media
 kubectl -n storage exec local-s3-0 -- /garage key create app-key
 kubectl -n storage exec local-s3-0 -- /garage bucket allow --read --write app-media --key app-key
+
+# Optional: expose public GET access via Garage [s3_web] (port 3902) on a custom domain in webDomains:
+kubectl -n storage exec local-s3-0 -- /garage bucket alias app-media media.example.com
+kubectl -n storage exec local-s3-0 -- /garage bucket website --allow app-media
 ```
 
 ---

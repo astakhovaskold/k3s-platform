@@ -108,6 +108,8 @@ sharedPostgres:
 localS3:
   enabled: true
   domain: s3.client.example
+  webDomains:
+    - media.client.example
 projects:
   enabled: true
   pathPrefix: clusters/prod/projects
@@ -131,6 +133,7 @@ EOF
       grep -Fq 'otelcol.receiver.otlp' '$RENDER_PROD' &&
       grep -Fq 'name: kube-state-metrics' '$RENDER_PROD' &&
       grep -Fq 'name: local-s3' '$RENDER_PROD' &&
+      grep -Fq 'media.client.example' '$RENDER_PROD' &&
       grep -Fq 'name: projects-sops' '$RENDER_PROD' &&
       grep -Fq 'name: platform-sops' '$RENDER_PROD' &&
       ! grep -Fq 'index .path.segments 1' '$RENDER_PROD' &&
@@ -168,13 +171,17 @@ EOF
 
   if [[ -f charts/local-s3/Chart.yaml ]]; then
     RENDER_S3="$TMP_DIR/local-s3.yaml"
-    helm template local-s3 charts/local-s3 -n storage --set domain=s3.client.example --set secretsMode=secretRef > "$RENDER_S3"
-    assert_ok "local-s3 (Garage) sets secret volume defaultMode 256 (0400), allow_world_readable_secrets, and passes kubeconform" \
+    helm template local-s3 charts/local-s3 -n storage --set domain=s3.client.example --set 'webDomains={media.client.example}' --set secretsMode=secretRef > "$RENDER_S3"
+    assert_ok "local-s3 (Garage) sets secret volume defaultMode 256 (0400), allow_world_readable_secrets, [s3_web], and passes kubeconform" \
       bash -c "
         kubeconform -strict -ignore-missing-schemas '$RENDER_S3' >/dev/null &&
         grep -Fq 'dxflrs/garage' '$RENDER_S3' &&
         grep -Fq 'replication_factor = 1' '$RENDER_S3' &&
         grep -Fq 'allow_world_readable_secrets = true' '$RENDER_S3' &&
+        grep -Fq '[s3_web]' '$RENDER_S3' &&
+        grep -Fq 'containerPort: 3902' '$RENDER_S3' &&
+        grep -Fq 'name: local-s3-web-ingress' '$RENDER_S3' &&
+        grep -Fq 'media.client.example' '$RENDER_S3' &&
         grep -Fq 'defaultMode: 256' '$RENDER_S3' &&
         grep -Fq 's3.client.example' '$RENDER_S3'
       "

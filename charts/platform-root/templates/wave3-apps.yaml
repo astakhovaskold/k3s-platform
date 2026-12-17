@@ -363,6 +363,10 @@ spec:
     helm:
       valuesObject:
         domain: {{ .Values.localS3.domain | quote }}
+        {{- with .Values.localS3.webDomains }}
+        webDomains:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         clusterIssuer: {{ .Values.localS3.clusterIssuer | quote }}
         storage:
           size: {{ .Values.localS3.storageSize | quote }}

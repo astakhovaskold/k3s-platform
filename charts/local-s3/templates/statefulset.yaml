@@ -24,6 +24,8 @@ spec:
               containerPort: 3900
             - name: rpc
               containerPort: 3901
+            - name: s3-web
+              containerPort: 3902
             - name: admin
               containerPort: 3903
           {{- with .Values.resources }}
@@ -70,6 +72,9 @@ spec:
     - name: s3-api
       port: 3900
       targetPort: s3-api
+    - name: s3-web
+      port: 3902
+      targetPort: s3-web
     - name: admin
       port: 3903
       targetPort: admin
@@ -100,4 +105,36 @@ spec:
                 name: local-s3
                 port:
                   number: 3900
+{{- end }}
+{{- if and .Values.webDomains (gt (len .Values.webDomains) 0) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: local-s3-web-ingress
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.clusterIssuer | quote }}
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        {{- range .Values.webDomains }}
+        - {{ . | quote }}
+        {{- end }}
+      secretName: {{ .Values.webTlsSecretName | quote }}
+  rules:
+    {{- range .Values.webDomains }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: local-s3
+                port:
+                  number: 3902
+    {{- end }}
 {{- end }}

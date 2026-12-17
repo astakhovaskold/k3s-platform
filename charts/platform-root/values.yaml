@@ -44,6 +44,7 @@ sharedPostgres:
 localS3:
   enabled: false
   domain: ""
+  webDomains: []
   clusterIssuer: "letsencrypt-http"
   storageSize: "10Gi"
   storageClass: "local-path"
